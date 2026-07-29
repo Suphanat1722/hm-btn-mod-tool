@@ -44,7 +44,10 @@ def build_parser() -> argparse.ArgumentParser:
     build_command.add_argument("--output", type=Path)
     build_command.add_argument("--overwrite", action="store_true")
 
-    text = groups.add_parser("text", help="extract and validate message text")
+    text = groups.add_parser(
+        "text",
+        help="extract and validate dialogue, system, and overlay text",
+    )
     text_commands = text.add_subparsers(dest="action", required=True)
     extract_command = text_commands.add_parser("extract")
     extract_command.add_argument("project", type=Path)
@@ -124,7 +127,9 @@ def main(
                 print(
                     f"Volume: {value['volume_id']} | Sectors: {value['sector_count']:,}"
                 )
-                print(f"Messages: {value['message_total']:,}")
+                print(f"Dialogue messages: {value['message_total']:,}")
+                print(f"System/overlay text: {value['system_text_total']:,}")
+                print(f"Total translatable text: {value['text_total']:,}")
             return 0
 
         if args.group == "project" and args.action == "init":
@@ -140,7 +145,7 @@ def main(
                 _print_json(result)
             else:
                 print("Validation passed." if result.ready else "Validation failed.")
-                print(f"Translated messages: {result.translated_count:,}")
+                print(f"Translated text rows: {result.translated_count:,}")
                 print(f"Custom glyphs: {result.glyph_count:,}")
                 print(f"Graphics overrides: {result.graphics_override_count:,}")
                 for issue in result.issues:

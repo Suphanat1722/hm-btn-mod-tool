@@ -42,7 +42,7 @@ from .graphics import (
 )
 from .profile import FONT_CONTAINER_SIZE, MESSAGE_TOTAL, VERSION
 from .project import ProjectConfig
-from .text import iter_messages
+from .system_text import SYSTEM_TEXT_TOTAL, iter_all_messages
 
 CancellationCheck = Callable[[], bool]
 
@@ -346,6 +346,8 @@ def inspect_rom(rom_path: Path | str) -> dict[str, Any]:
             for bank, member in enumerate(layout.message_members)
         ],
         "message_total": MESSAGE_TOTAL,
+        "system_text_total": SYSTEM_TEXT_TOTAL,
+        "text_total": MESSAGE_TOTAL + SYSTEM_TEXT_TOTAL,
     }
 
 
@@ -409,7 +411,7 @@ def extract_text_csv(
     inspection = disc.inspect(verify_hash=True)
     layout = inspect_game_layout(disc, inspection.files, verify_hashes=True)
     return write_translation_csv(
-        iter_messages(disc, layout),
+        iter_all_messages(disc, layout),
         csv_path,
         refresh=refresh,
     )

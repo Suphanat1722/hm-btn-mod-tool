@@ -179,7 +179,9 @@ def prepare_translation(
             ValidationIssue(
                 "error",
                 f"translation needs {len(bases)} spacing glyphs but only "
-                f"{len(available_base_slots)} safe slots remain: {overflow}",
+                f"{len(available_base_slots)} safe slots remain; original or "
+                f"untranslated text reserves {len(required_raw_tokens)} glyph "
+                f"slots: {overflow}",
             )
         )
     else:
@@ -206,7 +208,11 @@ def prepare_translation(
             if atoms is None:
                 continue
             try:
-                tokens = encode_atoms(atoms, glyph_map)
+                tokens = encode_atoms(
+                    atoms,
+                    glyph_map,
+                    token_capacity=message.token_capacity,
+                )
             except Exception as exc:
                 issues.append(ValidationIssue("error", str(exc), message.message_id))
                 continue

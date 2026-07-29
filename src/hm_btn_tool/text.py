@@ -92,6 +92,10 @@ class Message:
     source_text: str
     source_hash: str
     control_signature: str
+    source_kind: str = "message"
+    member_index: int = -1
+    source_offset: int = 0
+    token_capacity: int = MESSAGE_TOKEN_CAPACITY
 
 
 @dataclass(frozen=True)
@@ -314,6 +318,7 @@ def raw_glyph_tokens_required(atoms: Iterable[TextAtom]) -> set[int]:
 def encode_atoms(
     atoms: Sequence[TextAtom],
     glyph_map: Mapping[str, int],
+    token_capacity: int = MESSAGE_TOKEN_CAPACITY,
 ) -> tuple[int, ...]:
     result: list[int] = []
     for atom in atoms:
@@ -341,13 +346,19 @@ def encode_atoms(
                         ) from exc
         else:
             raise AssertionError(f"unknown atom kind: {atom.kind}")
-    if len(result) + 1 > MESSAGE_TOKEN_CAPACITY:
+    if len(result) + 1 > token_capacity:
         required = len(result) + 1
-        excess = required - MESSAGE_TOKEN_CAPACITY
+        excess = required - token_capacity
+        if token_capacity == MESSAGE_TOKEN_CAPACITY:
+            raise TranslationValidationError(
+                f"message needs {required} tokens including FFFF; "
+                f"capacity is {MESSAGE_TOKEN_CAPACITY}; exceeds the 0x800-byte "
+                f"area by {excess} tokens ({excess * 2} bytes)"
+            )
         raise TranslationValidationError(
-            f"message needs {required} tokens including FFFF; "
-            f"capacity is {MESSAGE_TOKEN_CAPACITY}; exceeds the 0x800-byte "
-            f"area by {excess} tokens ({excess * 2} bytes)"
+            f"text needs {required} tokens including FFFF; "
+            f"slot capacity is {token_capacity}; exceeds the allocated slot "
+            f"by {excess} tokens ({excess * 2} bytes)"
         )
     return tuple(result)
 

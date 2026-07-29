@@ -33,7 +33,12 @@ from .profile import (
     USER_DATA_SIZE,
     VERSION,
 )
-from .text import Message, iter_messages, rebuild_record
+from .system_text import (
+    encode_system_slot,
+    iter_all_messages,
+    parse_system_slot,
+)
+from .text import Message, rebuild_record
 from .translation import TranslationPlan, prepare_translation
 from .util import atomic_write_json, atomic_write_text, sha256_path
 from .vcdiff import apply_vcdiff_patch, create_vcdiff_patch
@@ -81,7 +86,7 @@ def validate_project(
     disc = RawMode2Disc(rom_path)
     inspection = disc.inspect(verify_hash=True)
     layout = inspect_game_layout(disc, inspection.files, verify_hashes=True)
-    messages = list(iter_messages(disc, layout))
+    messages = list(iter_all_messages(disc, layout))
     rows = load_translation_csv(csv_path)
     plan = prepare_translation(messages, rows, wrap_columns)
     return disc, layout, messages, rows, plan
@@ -171,6 +176,20 @@ def build_mod(
         executable,
         letter_spacing=options.font_profile.letter_spacing,
     )
+    final_executable = bytearray(executable_result.data)
+    for prepared in plan.messages:
+        if (
+            prepared.source.source_kind != "executable"
+            or prepared.tokens == prepared.source.tokens
+        ):
+            continue
+        encoded = encode_system_slot(
+            prepared.tokens,
+            prepared.source.token_capacity,
+        )
+        offset = prepared.source.source_offset
+        final_executable[offset : offset + len(encoded)] = encoded
+    final_executable_bytes = bytes(final_executable)
 
     staging_directory = Path(
         tempfile.mkdtemp(prefix=f".{output_bin.stem}-build-", dir=output_bin.parent)
@@ -196,27 +215,49 @@ def build_mod(
             if prepared.tokens == prepared.source.tokens:
                 notify("messages", index, len(plan.messages))
                 continue
-            member = layout.message_members[prepared.source.bank]
-            record_offset = member.offset + prepared.source.record * MESSAGE_RECORD_SIZE
-            original_record = disc.read_logical(
-                layout.a_file.lba,
-                record_offset,
-                MESSAGE_RECORD_SIZE,
-            )
-            rebuilt = rebuild_record(original_record, prepared.tokens)
-            # Only the final 0x800-byte text sector can differ.
-            text_data = rebuilt[
-                MESSAGE_TEXT_OFFSET : MESSAGE_TEXT_OFFSET + USER_DATA_SIZE
-            ]
-            patch_set.add(
-                LogicalPatch(
-                    feature="text",
-                    start_lba=layout.a_file.lba,
-                    logical_offset=record_offset + MESSAGE_TEXT_OFFSET,
-                    data=text_data,
-                    source_label=prepared.source.message_id,
+            if prepared.source.source_kind == "message":
+                member = layout.message_members[prepared.source.bank]
+                record_offset = (
+                    member.offset + prepared.source.record * MESSAGE_RECORD_SIZE
                 )
-            )
+                original_record = disc.read_logical(
+                    layout.a_file.lba,
+                    record_offset,
+                    MESSAGE_RECORD_SIZE,
+                )
+                rebuilt = rebuild_record(original_record, prepared.tokens)
+                # Only the final 0x800-byte text sector can differ.
+                text_data = rebuilt[
+                    MESSAGE_TEXT_OFFSET : MESSAGE_TEXT_OFFSET + USER_DATA_SIZE
+                ]
+                patch_set.add(
+                    LogicalPatch(
+                        feature="text",
+                        start_lba=layout.a_file.lba,
+                        logical_offset=record_offset + MESSAGE_TEXT_OFFSET,
+                        data=text_data,
+                        source_label=prepared.source.message_id,
+                    )
+                )
+            elif prepared.source.source_kind == "archive":
+                member = layout.members[prepared.source.member_index]
+                patch_set.add(
+                    LogicalPatch(
+                        feature="system-text",
+                        start_lba=layout.a_file.lba,
+                        logical_offset=member.offset
+                        + prepared.source.source_offset,
+                        data=encode_system_slot(
+                            prepared.tokens,
+                            prepared.source.token_capacity,
+                        ),
+                        source_label=prepared.source.message_id,
+                    )
+                )
+            elif prepared.source.source_kind != "executable":
+                raise BuildError(
+                    f"unknown text source kind: {prepared.source.source_kind}"
+                )
             notify("messages", index, len(plan.messages))
 
         notify("font", 0, 1)
@@ -256,7 +297,7 @@ def build_mod(
                 feature="executable",
                 start_lba=layout.executable.lba,
                 logical_offset=0,
-                data=executable_result.data,
+                data=final_executable_bytes,
                 source_label=EXECUTABLE_NAME,
             )
         )
@@ -285,7 +326,7 @@ def build_mod(
             layout,
             plan,
             font_result,
-            executable_result.data,
+            final_executable_bytes,
             graphics_overrides,
         )
         notify("verify", 2, 3)
@@ -336,8 +377,24 @@ def build_mod(
             "output_sha256": output_sha256,
             "cue": str(cue_path),
             "patch": str(patch_path) if patch_path else None,
-            "translated_messages": plan.translated_count,
-            "total_messages": len(messages),
+            "translated_messages": sum(
+                prepared.used_translation
+                and prepared.source.source_kind == "message"
+                for prepared in plan.messages
+            ),
+            "total_messages": sum(
+                message.source_kind == "message" for message in messages
+            ),
+            "translated_system_text": sum(
+                prepared.used_translation
+                and prepared.source.source_kind != "message"
+                for prepared in plan.messages
+            ),
+            "total_system_text": sum(
+                message.source_kind != "message" for message in messages
+            ),
+            "translated_text_entries": plan.translated_count,
+            "total_text_entries": len(messages),
             "changed_sector_count": len(changed_sectors),
             "changed_sector_ranges": _sector_ranges(changed_sectors),
             "graphics": {
@@ -452,25 +509,49 @@ def _verify_built_content(
 ) -> None:
     output_disc = RawMode2Disc(image)
     for prepared in plan.messages:
-        member = layout.message_members[prepared.source.bank]
-        offset = (
-            member.offset
-            + prepared.source.record * MESSAGE_RECORD_SIZE
-            + MESSAGE_TEXT_OFFSET
-        )
-        area = output_disc.read_logical(
-            layout.a_file.lba,
-            offset,
-            USER_DATA_SIZE,
-        )
-        values = struct.unpack("<1024H", area)
-        try:
-            end = values.index(0xFFFF)
-        except ValueError as exc:
+        if prepared.source.source_kind == "message":
+            member = layout.message_members[prepared.source.bank]
+            offset = (
+                member.offset
+                + prepared.source.record * MESSAGE_RECORD_SIZE
+                + MESSAGE_TEXT_OFFSET
+            )
+            area = output_disc.read_logical(
+                layout.a_file.lba,
+                offset,
+                USER_DATA_SIZE,
+            )
+            values = struct.unpack("<1024H", area)
+            try:
+                end = values.index(0xFFFF)
+            except ValueError as exc:
+                raise BuildError(
+                    f"built message {prepared.source.message_id} has no terminator"
+                ) from exc
+            actual_tokens = tuple(values[:end])
+        elif prepared.source.source_kind == "archive":
+            member = layout.members[prepared.source.member_index]
+            area = output_disc.read_logical(
+                layout.a_file.lba,
+                member.offset + prepared.source.source_offset,
+                prepared.source.token_capacity * 2,
+            )
+            actual_tokens = parse_system_slot(
+                area,
+                prepared.source.token_capacity,
+                prepared.source.message_id,
+            )
+        elif prepared.source.source_kind == "executable":
+            actual_tokens = parse_system_slot(
+                executable[prepared.source.source_offset :],
+                prepared.source.token_capacity,
+                prepared.source.message_id,
+            )
+        else:
             raise BuildError(
-                f"built message {prepared.source.message_id} has no terminator"
-            ) from exc
-        if tuple(values[:end]) != prepared.tokens:
+                f"unknown text source kind: {prepared.source.source_kind}"
+            )
+        if actual_tokens != prepared.tokens:
             raise BuildError(
                 f"built message {prepared.source.message_id} does not match input"
             )

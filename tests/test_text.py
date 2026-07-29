@@ -120,6 +120,33 @@ def test_message_overflow_reports_tokens_and_bytes_without_truncating() -> None:
     )
 
 
+def test_system_text_overflow_uses_its_in_place_slot_capacity() -> None:
+    message = make_message()
+    message = Message(
+        message_id="slus_00044222",
+        bank=-1,
+        record=0x44222,
+        tokens=message.tokens,
+        source_text=message.source_text,
+        source_hash=message.source_hash,
+        control_signature=message.control_signature,
+        source_kind="executable",
+        source_offset=0x44222,
+        token_capacity=5,
+    )
+    plan = prepare_translation(
+        [message],
+        [make_row(message, "\u0e01" * 5)],
+        wrap_columns=0,
+    )
+    assert len(plan.messages) == 0
+    assert any(
+        "slot capacity is 5" in issue.message
+        and "exceeds the allocated slot by 1 tokens (2 bytes)" in issue.message
+        for issue in plan.errors
+    )
+
+
 def test_dynamic_slots_preserve_all_latin_letters_and_digits() -> None:
     protected = set(range(0x00, 0x1A)) | set(range(0x20, 0x3A)) | set(range(0x40, 0x4A))
     assert protected.isdisjoint(BASE_GLYPH_SLOTS)
