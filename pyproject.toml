@@ -1,0 +1,80 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hm-btn-mod-tool"
+dynamic = ["version"]
+description = "Windows modding platform for Harvest Moon: Back to Nature (USA)"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+  "Pillow>=10",
+  "PyThaiNLP>=5.3,<6",
+]
+
+[project.optional-dependencies]
+gui = [
+  "PySide6>=6.7",
+]
+dev = [
+  "pytest>=8",
+  "pytest-cov>=5",
+  "PySide6>=6.7",
+  "ruff>=0.9",
+  "mypy>=1.14,<2",
+]
+release = [
+  "pyinstaller>=6",
+  "PySide6>=6.7",
+]
+
+[project.scripts]
+hm-btn = "hm_btn_tool.cli:main"
+hm-btn-gui = "hm_btn_tool.gui:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.dynamic]
+version = { attr = "hm_btn_tool._version.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+  "gui: requires the Qt GUI dependency and an offscreen display",
+  "rom: requires a user-supplied supported game disc image",
+  "release: validates packaged Windows artifacts",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/hm_btn_tool/ui/models.py" = ["B008"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+
+[[tool.mypy.overrides]]
+module = [
+  "hm_btn_tool.application.*",
+  "hm_btn_tool.game_profile",
+  "hm_btn_tool.project",
+]
+disallow_untyped_defs = true
+check_untyped_defs = true
