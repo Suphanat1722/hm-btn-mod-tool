@@ -27,6 +27,8 @@ from hm_btn_tool.service import (
     asset_capabilities,
     plan_image_export,
 )
+from hm_btn_tool.text import Message, token_hash
+from hm_btn_tool.translation import prepare_translation
 from hm_btn_tool.ui.delegates import SearchHighlightDelegate
 from hm_btn_tool.ui.i18n import ENGLISH, THAI, UiLanguage
 from hm_btn_tool.ui.main_window import MainWindow
@@ -105,6 +107,41 @@ def test_translation_editor_tracks_dirty_undo_and_filters() -> None:
     proxy.set_status("final")
     assert proxy.rowCount() == 0
     proxy.set_status("todo")
+    assert proxy.rowCount() == 1
+
+
+def test_translation_validation_marks_capacity_issue_and_shows_length() -> None:
+    message = Message(
+        message_id="slus_00001000",
+        bank=-1,
+        record=0x1000,
+        tokens=(),
+        source_text="Test",
+        source_hash=token_hash(()),
+        control_signature="",
+        source_kind="executable",
+        source_offset=0x1000,
+        token_capacity=3,
+    )
+    row = replace(
+        _translation_row(),
+        message_id=message.message_id,
+        bank=message.bank,
+        record=message.record,
+        source_en=message.source_text,
+        translation_th="กขค",
+        source_hash=message.source_hash,
+    )
+    plan = prepare_translation([message], [row], wrap_columns=0)
+    model = TranslationTableModel()
+    model.set_rows([row])
+    model.set_validation_plan(plan, 0)
+
+    assert model.row_has_issue(0)
+    assert model.index(0, 5).data(Qt.DisplayRole) == "4/3"
+    proxy = TranslationFilterProxy()
+    proxy.setSourceModel(model)
+    proxy.set_issues_only(True)
     assert proxy.rowCount() == 1
 
 

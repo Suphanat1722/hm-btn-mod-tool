@@ -15,7 +15,9 @@ from PySide6.QtGui import QColor, QPixmap
 
 from ..csvio import VALID_STATUSES, TranslationRow
 from ..graphics import GraphicAsset
-from ..text import parse_markup
+from ..profile import MESSAGE_TOKEN_CAPACITY
+from ..text import encoded_token_count, parse_markup, wrap_atoms
+from ..translation import TranslationPlan
 from .i18n import UiLanguage
 from .search import find_search_spans
 
@@ -237,7 +239,7 @@ class GraphicsFilterProxy(QSortFilterProxyModel):
 
 
 class TranslationTableModel(QAbstractTableModel):
-    HEADERS = ("ID", "English", "Thai translation", "Status", "Note")
+    HEADERS = ("ID", "English", "Thai translation", "Status", "Note", "Length")
     dirtyChanged = Signal(bool)
 
     def __init__(self, language: UiLanguage = UiLanguage.ENGLISH) -> None:
@@ -245,6 +247,9 @@ class TranslationTableModel(QAbstractTableModel):
         self.language = language
         self._rows: list[TranslationRow] = []
         self._issues: dict[int, str] = {}
+        self._validation_issues: dict[str, tuple[str, ...]] = {}
+        self._capacities: dict[str, int] = {}
+        self._wrap_columns = 30
         self._undo: list[tuple[int, int, str, str]] = []
         self._redo: list[tuple[int, int, str, str]] = []
         self._dirty = False
@@ -290,6 +295,7 @@ class TranslationTableModel(QAbstractTableModel):
             ),
             row.status,
             row.note,
+            self._length_text(row),
         )
         return values[index.column()]
 
@@ -324,6 +330,8 @@ class TranslationTableModel(QAbstractTableModel):
         self._rows = list(rows)
         self._undo.clear()
         self._redo.clear()
+        self._validation_issues.clear()
+        self._capacities.clear()
         self._issues = {
             index: issue
             for index, row in enumerate(self._rows)
@@ -334,6 +342,45 @@ class TranslationTableModel(QAbstractTableModel):
         self.endResetModel()
         if was_dirty:
             self.dirtyChanged.emit(False)
+
+    def set_validation_plan(
+        self,
+        plan: TranslationPlan,
+        wrap_columns: int,
+    ) -> None:
+        self._wrap_columns = wrap_columns
+        grouped: dict[str, list[str]] = {}
+        capacity_issue_ids = {
+            message_id
+            for message_id, usage in plan.usage_by_id.items()
+            if usage.excess_tokens
+        }
+        for issue in plan.errors:
+            if issue.message_id and issue.message_id not in capacity_issue_ids:
+                grouped.setdefault(issue.message_id, []).append(issue.message)
+        self._validation_issues = {
+            message_id: tuple(messages)
+            for message_id, messages in grouped.items()
+        }
+        self._capacities = {
+            message_id: usage.capacity_tokens
+            for message_id, usage in plan.usage_by_id.items()
+        }
+        self._rebuild_issues()
+        if self._rows:
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(len(self._rows) - 1, self.columnCount() - 1),
+            )
+
+    def set_wrap_columns(self, wrap_columns: int) -> None:
+        self._wrap_columns = wrap_columns
+        self._rebuild_issues()
+        if self._rows:
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(len(self._rows) - 1, self.columnCount() - 1),
+            )
 
     def mark_saved(self) -> None:
         if self._dirty:
@@ -390,17 +437,54 @@ class TranslationTableModel(QAbstractTableModel):
             self._dirty = True
             self.dirtyChanged.emit(True)
 
-    @staticmethod
-    def _row_issue(row: TranslationRow) -> str:
+    def _row_issue(self, row: TranslationRow) -> str:
         if row.status not in VALID_STATUSES:
             return f"Invalid status: {row.status}"
+        messages = list(self._validation_issues.get(row.message_id, ()))
         if not row.translation_th:
-            return ""
+            return "\n".join(messages)
         try:
-            parse_markup(row.translation_th)
+            atoms = wrap_atoms(
+                parse_markup(row.translation_th),
+                self._wrap_columns,
+            )
         except Exception as exc:
             return str(exc)
-        return ""
+        capacity = self._capacities.get(row.message_id)
+        if capacity is not None:
+            required = encoded_token_count(atoms) + 1
+            if required > capacity:
+                excess = required - capacity
+                messages.append(
+                    f"Needs {required} tokens including FFFF; capacity is "
+                    f"{capacity}; shorten by {excess} tokens."
+                )
+        return "\n".join(messages)
+
+    def _length_text(self, row: TranslationRow) -> str:
+        capacity = self._capacities.get(row.message_id)
+        if capacity is None or capacity == MESSAGE_TOKEN_CAPACITY:
+            return ""
+        try:
+            required = (
+                encoded_token_count(
+                    wrap_atoms(
+                        parse_markup(row.translation_th),
+                        self._wrap_columns,
+                    )
+                )
+                + 1
+            )
+        except Exception:
+            return f"—/{capacity}"
+        return f"{required}/{capacity}"
+
+    def _rebuild_issues(self) -> None:
+        self._issues = {
+            index: issue
+            for index, row in enumerate(self._rows)
+            if (issue := self._row_issue(row))
+        }
 
 
 class TranslationFilterProxy(QSortFilterProxyModel):

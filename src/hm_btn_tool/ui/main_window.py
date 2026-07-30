@@ -381,6 +381,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(top)
         filters = QHBoxLayout()
         self.wrap_spin = self._spin(1, 80, 30)
+        self.wrap_spin.valueChanged.connect(self._translation_wrap_changed)
         filters.addWidget(QLabel("Wrap"))
         filters.addWidget(self.wrap_spin)
         self.translation_search = QLineEdit()
@@ -436,6 +437,7 @@ class MainWindow(QMainWindow):
         self.translation_table.setColumnWidth(0, 100)
         self.translation_table.setColumnWidth(1, 360)
         self.translation_table.setColumnWidth(2, 360)
+        self.translation_table.setColumnWidth(5, 72)
         layout.addWidget(self.translation_table, 1)
         self.translation_issues = QPlainTextEdit()
         self.translation_issues.setReadOnly(True)
@@ -1318,6 +1320,11 @@ class MainWindow(QMainWindow):
         else:
             self.translation_recovery_timer.stop()
 
+    def _translation_wrap_changed(self, columns: int) -> None:
+        if hasattr(self, "translation_model"):
+            self.translation_model.set_wrap_columns(columns)
+            self.translation_proxy.invalidate()
+
     def _write_translation_recovery(self) -> None:
         if not self.translation_model.is_dirty or not self.translation_model.rows:
             return
@@ -1352,6 +1359,11 @@ class MainWindow(QMainWindow):
 
         def done(plan) -> None:
             self._load_translation_table()
+            self.translation_model.set_validation_plan(
+                plan,
+                self.wrap_spin.value(),
+            )
+            self.translation_proxy.invalidate()
             lines = [
                 f"{issue.severity.upper()} • "
                 f"{issue.message_id + ' • ' if issue.message_id else ''}{issue.message}"
