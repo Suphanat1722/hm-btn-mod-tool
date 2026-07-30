@@ -4,13 +4,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .csvio import TranslationRow
-from .profile import BASE_GLYPH_SLOTS, MARK_GLYPH_SLOTS
+from .profile import BASE_GLYPH_SLOTS, MARK_GLYPH_SLOTS, MESSAGE_TOKEN_CAPACITY
 from .text import (
     Message,
     TextAtom,
     chars_required,
     control_signature,
     encode_atoms,
+    encoded_token_count,
     is_unicode_mark,
     parse_markup,
     raw_glyph_tokens_required,
@@ -34,11 +35,22 @@ class PreparedMessage:
 
 
 @dataclass(frozen=True)
+class TranslationUsage:
+    required_tokens: int
+    capacity_tokens: int
+
+    @property
+    def excess_tokens(self) -> int:
+        return max(0, self.required_tokens - self.capacity_tokens)
+
+
+@dataclass(frozen=True)
 class TranslationPlan:
     messages: tuple[PreparedMessage, ...]
     glyph_map: dict[str, int]
     issues: tuple[ValidationIssue, ...]
     translated_count: int
+    usage_by_id: dict[str, TranslationUsage]
 
     @property
     def errors(self) -> tuple[ValidationIssue, ...]:
@@ -47,6 +59,20 @@ class TranslationPlan:
     @property
     def warnings(self) -> tuple[ValidationIssue, ...]:
         return tuple(issue for issue in self.issues if issue.severity == "warning")
+
+
+def _capacity_error_message(usage: TranslationUsage) -> str:
+    if usage.capacity_tokens == MESSAGE_TOKEN_CAPACITY:
+        return (
+            f"message needs {usage.required_tokens} tokens including FFFF; "
+            f"capacity is {MESSAGE_TOKEN_CAPACITY}; exceeds the 0x800-byte area by "
+            f"{usage.excess_tokens} tokens ({usage.excess_tokens * 2} bytes)"
+        )
+    return (
+        f"text needs {usage.required_tokens} tokens including FFFF; "
+        f"slot capacity is {usage.capacity_tokens}; exceeds the allocated slot "
+        f"by {usage.excess_tokens} tokens ({usage.excess_tokens * 2} bytes)"
+    )
 
 
 def prepare_translation(
@@ -64,6 +90,7 @@ def prepare_translation(
 
     atoms_by_id: dict[str, list[TextAtom]] = {}
     translated_by_id: dict[str, bool] = {}
+    usage_by_id: dict[str, TranslationUsage] = {}
     required_chars: set[str] = set()
     required_raw_tokens: set[int] = set()
 
@@ -140,6 +167,28 @@ def prepare_translation(
             atoms = wrap_atoms(atoms, wrap_columns)
         atoms_by_id[message.message_id] = atoms
         translated_by_id[message.message_id] = True
+        usage = TranslationUsage(
+            required_tokens=encoded_token_count(atoms) + 1,
+            capacity_tokens=message.token_capacity,
+        )
+        usage_by_id[message.message_id] = usage
+        if usage.excess_tokens:
+            issues.append(
+                ValidationIssue(
+                    "error",
+                    _capacity_error_message(usage),
+                    message.message_id,
+                )
+            )
+        if ";" in text:
+            issues.append(
+                ValidationIssue(
+                    "warning",
+                    "semicolon uses the colon glyph so the complete Thai "
+                    "alphabet fits in the game font",
+                    message.message_id,
+                )
+            )
         required_chars.update(chars_required(atoms))
         required_raw_tokens.update(raw_glyph_tokens_required(atoms))
 
@@ -207,6 +256,9 @@ def prepare_translation(
             atoms = atoms_by_id.get(message.message_id)
             if atoms is None:
                 continue
+            usage = usage_by_id.get(message.message_id)
+            if usage is not None and usage.excess_tokens:
+                continue
             try:
                 tokens = encode_atoms(
                     atoms,
@@ -230,4 +282,5 @@ def prepare_translation(
         glyph_map=glyph_map,
         issues=tuple(issues),
         translated_count=sum(translated_by_id.values()),
+        usage_by_id=usage_by_id,
     )

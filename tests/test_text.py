@@ -84,6 +84,30 @@ def test_thai_combining_mark_is_encoded_before_base() -> None:
     )
 
 
+def test_translated_semicolon_reuses_colon_glyph_with_warning() -> None:
+    message = make_message()
+    plan = prepare_translation([message], [make_row(message, ";ก")])
+    assert not plan.errors
+    assert plan.messages[0].tokens[0] == 0x66
+    assert any("semicolon uses the colon glyph" in issue.message for issue in plan.warnings)
+
+
+def test_capacity_errors_are_reported_even_when_font_slots_overflow() -> None:
+    message = Message(
+        **{
+            **make_message().__dict__,
+            "token_capacity": 2,
+        }
+    )
+    translation = "".join(chr(0x4E00 + index) for index in range(86))
+    plan = prepare_translation([message], [make_row(message, translation)])
+    assert any(not issue.message_id for issue in plan.errors)
+    assert any(
+        issue.message_id == message.message_id and "slot capacity is 2" in issue.message
+        for issue in plan.errors
+    )
+
+
 def test_wrap_does_not_split_a_thai_cluster() -> None:
     atoms = wrap_atoms(parse_markup("กา กา"), 2)
     tokens = encode_atoms(atoms, {"ก": 0x4A, "า": 0x4B})

@@ -61,7 +61,11 @@ TEXT_TO_TOKEN: dict[str, int] = {
     "!": 0x63,
     "•": 0x65,
     ":": 0x66,
-    ";": 0x67,
+    # The translated corpus uses semicolon once, in a punctuation sample. The
+    # atlas has no spare spacing slot when the complete Thai alphabet is used,
+    # so translated semicolons deliberately share the visually closest colon
+    # glyph. Original, untranslated token 0x67 data is still preserved verbatim.
+    ";": 0x66,
     "+": 0x68,
     "-": 0x69,
     "–": 0x69,
@@ -295,6 +299,19 @@ def chars_required(atoms: Iterable[TextAtom]) -> set[str]:
             if char not in TEXT_TO_TOKEN:
                 result.add(char)
     return result
+
+
+def encoded_token_count(atoms: Iterable[TextAtom]) -> int:
+    """Return the encoded token count, excluding the FFFF terminator."""
+
+    count = 0
+    for atom in atoms:
+        if atom.kind == "cluster":
+            assert isinstance(atom.value, str)
+            count += len(atom.value)
+        else:
+            count += 1
+    return count
 
 
 def raw_glyph_tokens_required(atoms: Iterable[TextAtom]) -> set[int]:
